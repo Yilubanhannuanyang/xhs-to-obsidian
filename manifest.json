@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "小红书 → Obsidian",
+  "version": "1.2.2",
+  "description": "全自动提取小红书面经搜索并保存到 Obsidian",
+  "permissions": ["activeTab", "storage", "scripting", "notifications"],
+  "host_permissions": [
+    "https://www.xiaohongshu.com/*",
+    "https://*.xiaohongshu.com/*",
+    "http://127.0.0.1:27123/*",
+    "https://127.0.0.1:27124/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "options_page": "options.html",
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "小红书 → Obsidian"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.xiaohongshu.com/*",
+        "https://*.xiaohongshu.com/*"
+      ],
+      "js": ["content.js", "batch-search.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

@@ -1,0 +1,95 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>小红书 → Obsidian 设置</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main>
+      <h1>扩展设置</h1>
+
+      <section>
+        <h2>Obsidian 连接</h2>
+        <label>
+          API 地址
+          <input type="text" id="apiUrl" spellcheck="false" />
+        </label>
+        <label>
+          API Key
+          <input type="password" id="apiKey" spellcheck="false" />
+        </label>
+        <label>
+          保存文件夹
+          <input type="text" id="folderPath" spellcheck="false" />
+        </label>
+      </section>
+
+      <section>
+        <h2>单篇自动保存</h2>
+        <label class="checkbox">
+          <input type="checkbox" id="autoSaveEnabled" />
+          打开笔记详情页时自动保存
+        </label>
+        <label>
+          页面加载等待（毫秒）
+          <input type="number" id="autoSaveDelay" min="500" max="15000" step="500" />
+        </label>
+        <label>
+          最多重试次数
+          <input type="number" id="maxRetries" min="0" max="15" step="1" />
+        </label>
+        <label>
+          重试间隔（毫秒）
+          <input type="number" id="retryInterval" min="500" max="10000" step="500" />
+        </label>
+        <label class="checkbox">
+          <input type="checkbox" id="skipDuplicates" />
+          跳过已导出过的笔记
+        </label>
+        <label class="checkbox">
+          <input type="checkbox" id="showNotifications" />
+          显示系统通知
+        </label>
+      </section>
+
+      <section>
+        <h2>搜索批量抓取</h2>
+        <label class="checkbox">
+          <input type="checkbox" id="batchAutoStartOnSearch" />
+          进入搜索结果页后自动开始批量
+        </label>
+        <label>
+          向下滚动加载次数
+          <input type="number" id="batchMaxScrolls" min="1" max="30" step="1" />
+          <span class="hint">每次约加载一屏结果</span>
+        </label>
+        <label>
+          滚动间隔（毫秒）
+          <input type="number" id="batchScrollDelay" min="800" max="10000" step="200" />
+        </label>
+        <label>
+          最多抓取篇数
+          <input type="number" id="batchMaxNotes" min="1" max="100" step="1" />
+        </label>
+        <label>
+          每篇间隔（毫秒）
+          <input type="number" id="batchBetweenDelay" min="1000" max="15000" step="500" />
+        </label>
+      </section>
+
+      <section>
+        <h2>数据</h2>
+        <button type="button" id="clearHistoryBtn" class="secondary">
+          清除导出记录
+        </button>
+      </section>
+
+      <div class="actions">
+        <button type="button" id="saveBtn" class="primary">保存设置</button>
+        <span id="status" class="status"></span>
+      </div>
+    </main>
+    <script src="options.js"></script>
+  </body>
+</html>
