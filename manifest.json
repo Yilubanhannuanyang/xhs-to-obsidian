@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "小红书 → Obsidian",
-  "version": "1.2.2",
-  "description": "全自动提取小红书面经搜索并保存到 Obsidian",
+  "version": "1.3.0",
+  "description": "提取小红书图文/视频/文字笔记并保存到 Obsidian",
   "permissions": ["activeTab", "storage", "scripting", "notifications"],
   "host_permissions": [
     "https://www.xiaohongshu.com/*",

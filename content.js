@@ -1,5 +1,5 @@
 ﻿/**
- * 从小红书笔记页提取标题、正文，并转为 Markdown
+ * 从小红书笔记页提取标题、正文、图文与视频，并转为 Markdown
  */
 
 function getNoteId() {
@@ -14,59 +14,225 @@ function textOf(el) {
   return (el.innerText || el.textContent || "").trim();
 }
 
+function normalizeMediaUrl(raw) {
+  if (!raw || typeof raw !== "string") return "";
+  let url = raw.trim().replace(/\\u002F/g, "/").replace(/\\\//g, "/");
+  if (!url) return "";
+  if (url.startsWith("//")) return `https:${url}`;
+  if (url.startsWith("http://") || url.startsWith("https://")) return url;
+  if (url.startsWith("/")) return `https://www.xiaohongshu.com${url}`;
+  return url;
+}
+
+function collectUrlsFromValue(value, bucket, depth = 0) {
+  if (depth > 8 || value == null) return;
+  if (typeof value === "string") {
+    const u = normalizeMediaUrl(value);
+    if (!u) return;
+    if (/\.(mp4|m3u8|mov|webm)(\?|$)/i.test(u) || u.includes("/stream/")) {
+      bucket.videos.push(u);
+    } else if (
+      /\.(jpg|jpeg|png|gif|webp|bmp|heic|avif)(\?|$)/i.test(u) ||
+      /sns-webpic|xhscdn|ci\.xiaohongshu/i.test(u)
+    ) {
+      bucket.images.push(u);
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    value.forEach((item) => collectUrlsFromValue(item, bucket, depth + 1));
+    return;
+  }
+  if (typeof value === "object") {
+    Object.values(value).forEach((v) =>
+      collectUrlsFromValue(v, bucket, depth + 1)
+    );
+  }
+}
+
+function extractImageUrlsFromItem(img) {
+  const urls = [];
+  if (!img) return urls;
+  const candidates = [
+    img.urlDefault,
+    img.url,
+    img.urlPre,
+    img.original,
+    img.picUrl,
+    img.cover?.urlDefault,
+    img.cover?.url,
+  ];
+  if (Array.isArray(img.infoList)) {
+    img.infoList.forEach((info) => {
+      candidates.push(info?.url, info?.urlDefault, info?.imageScene);
+    });
+  }
+  candidates.forEach((c) => {
+    const u = normalizeMediaUrl(c);
+    if (u) urls.push(u);
+  });
+  return urls;
+}
+
+function extractVideoUrlsFromNote(note) {
+  const videos = [];
+  if (!note) return videos;
+
+  const push = (v) => {
+    const u = normalizeMediaUrl(v);
+    if (u) videos.push(u);
+  };
+
+  const video = note.video || note.videoInfo || {};
+  push(video.url);
+  push(video.media?.url);
+  push(video.consumer?.originVideoKey);
+
+  const stream = video.media?.stream || video.stream;
+  if (stream) {
+    ["h264", "h265", "av1"].forEach((codec) => {
+      const list = stream[codec];
+      if (!Array.isArray(list)) return;
+      list.forEach((item) => {
+        push(item.masterUrl);
+        push(item.backupUrls?.[0]);
+        push(item.url);
+      });
+    });
+  }
+
+  if (Array.isArray(note.videoList)) {
+    note.videoList.forEach((v) => extractVideoUrlsFromNote({ video: v }).forEach(push));
+  }
+
+  return videos;
+}
+
+function detectNoteType(note, images, videos) {
+  const type = (note?.type || note?.noteType || "").toLowerCase();
+  if (type === "video" || videos.length > 0) return "video";
+  if (images.length > 0) return "image_text";
+  return "text";
+}
+
+function parseInitialStateJson() {
+  const markers = [
+    "window.__INITIAL_STATE__",
+    "window.__INITIAL_SSR_STATE__",
+  ];
+
+  for (const script of document.querySelectorAll("script")) {
+    const text = script.textContent || "";
+    if (!text.includes("noteDetailMap") && !markers.some((m) => text.includes(m))) {
+      continue;
+    }
+
+    for (const marker of markers) {
+      const idx = text.indexOf(marker);
+      if (idx === -1) continue;
+      const braceStart = text.indexOf("{", idx);
+      if (braceStart === -1) continue;
+
+      let depth = 0;
+      for (let i = braceStart; i < text.length; i++) {
+        const ch = text[i];
+        if (ch === "{") depth++;
+        else if (ch === "}") {
+          depth--;
+          if (depth === 0) {
+            try {
+              return JSON.parse(text.slice(braceStart, i + 1));
+            } catch {
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function getNoteFromState(state) {
+  if (!state) return null;
+
+  const noteMap = state?.note?.noteDetailMap || state?.noteDetailMap;
+  if (noteMap && typeof noteMap === "object") {
+    const noteId = getNoteId();
+    const entry =
+      (noteId && noteMap[noteId]) ||
+      Object.values(noteMap).find((n) => n?.note) ||
+      Object.values(noteMap)[0];
+    if (entry?.note || entry) return entry?.note || entry;
+  }
+
+  const noteView = state?.NoteView?.noteInfo || state?.note?.note;
+  if (noteView) return noteView;
+
+  return null;
+}
+
 function extractFromMeta() {
   const ogTitle = document.querySelector('meta[property="og:title"]');
   const ogDesc = document.querySelector('meta[property="og:description"]');
+  const ogImage = document.querySelector('meta[property="og:image"]');
+  const ogVideo = document.querySelector(
+    'meta[property="og:video"], meta[property="og:video:url"]'
+  );
   const title = ogTitle?.content?.trim() || "";
   const desc = ogDesc?.content?.trim() || "";
-  if (title || desc) return { title, body: desc };
+  const images = ogImage?.content ? [normalizeMediaUrl(ogImage.content)] : [];
+  const videos = ogVideo?.content ? [normalizeMediaUrl(ogVideo.content)] : [];
+  if (title || desc || images.length || videos.length) {
+    return { title, body: desc, images, videos };
+  }
   return null;
 }
 
 function extractFromInitialState() {
-  const scripts = document.querySelectorAll("script");
-  for (const script of scripts) {
-    const text = script.textContent || "";
-    if (!text.includes("noteDetailMap") && !text.includes("__INITIAL_STATE__")) {
-      continue;
+  try {
+    const state = parseInitialStateJson();
+    const note = getNoteFromState(state);
+    if (!note) return null;
+
+    const title = (note.title || note.display_title || "").trim();
+    const body = (note.desc || note.description || note.content || "").trim();
+    const author =
+      note.user?.nickname ||
+      note.user?.nickName ||
+      note.author?.nickname ||
+      "";
+
+    const images = [];
+    (note.imageList || note.images || []).forEach((img) => {
+      extractImageUrlsFromItem(img).forEach((u) => images.push(u));
+    });
+
+    if (note.cover?.url || note.cover?.urlDefault) {
+      images.push(normalizeMediaUrl(note.cover.url || note.cover.urlDefault));
     }
-    try {
-      const stateMatch = text.match(
-        /window\.__INITIAL_STATE__\s*=\s*(\{[\s\S]*?\})\s*;?\s*(?:<\/script>|$)/
-      );
-      if (!stateMatch) continue;
-      const state = JSON.parse(stateMatch[1]);
-      const noteMap =
-        state?.note?.noteDetailMap ||
-        state?.note?.firstNoteId ||
-        state?.noteDetailMap;
-      if (!noteMap || typeof noteMap !== "object") continue;
 
-      const noteId = getNoteId();
-      const entry =
-        (noteId && noteMap[noteId]) ||
-        Object.values(noteMap).find((n) => n?.note) ||
-        Object.values(noteMap)[0];
-      const note = entry?.note || entry;
-      if (!note) continue;
+    const videos = extractVideoUrlsFromNote(note);
 
-      const title = (note.title || note.display_title || "").trim();
-      const body = (note.desc || note.description || note.content || "").trim();
-      const author =
-        note.user?.nickname ||
-        note.user?.nickName ||
-        note.author?.nickname ||
-        "";
-      const images = (note.imageList || note.images || [])
-        .map((img) => img.urlDefault || img.url || img.infoList?.[0]?.url)
-        .filter(Boolean);
+    const mediaBucket = { images: [], videos: [] };
+    collectUrlsFromValue(note.video, mediaBucket);
+    videos.push(...mediaBucket.videos);
+    images.push(...mediaBucket.images);
 
-      if (title || body) {
-        return { title, body, author, images };
-      }
-    } catch {
-      /* ignore */
+    const noteType = detectNoteType(note, images, videos);
+
+    if (title || body || images.length || videos.length) {
+      return {
+        title,
+        body,
+        author,
+        images: [...new Set(images.filter(Boolean))],
+        videos: [...new Set(videos.filter(Boolean))],
+        noteType,
+      };
     }
+  } catch {
+    /* ignore */
   }
   return null;
 }
@@ -113,15 +279,65 @@ function extractFromDom() {
   );
   const author = textOf(authorEl);
 
-  const images = [
-    ...document.querySelectorAll(
-      "#detail-desc img, .note-content img, article img"
-    ),
-  ]
-    .map((img) => img.src || img.getAttribute("data-src"))
-    .filter((src) => src && !src.startsWith("data:"));
+  const imageSelectors = [
+    "#detail-desc img",
+    ".note-content img",
+    "article img",
+    ".swiper-slide img",
+    '[class*="carousel"] img',
+    '[class*="slider"] img',
+    '[class*="note"] img',
+    '[class*="media"] img',
+    "img[src*='sns-webpic']",
+    "img[src*='xhscdn']",
+  ];
+  const images = [];
+  imageSelectors.forEach((sel) => {
+    document.querySelectorAll(sel).forEach((img) => {
+      [
+        img.currentSrc,
+        img.src,
+        img.getAttribute("data-src"),
+        img.getAttribute("data-original"),
+      ].forEach((s) => {
+        const u = normalizeMediaUrl(s);
+        if (u && !u.startsWith("data:")) images.push(u);
+      });
+    });
+  });
 
-  return { title, body, author, images: [...new Set(images)] };
+  const videos = [];
+  document
+    .querySelectorAll(
+      "video source[src], video[src], [class*='video'] video source, [class*='video'] video"
+    )
+    .forEach((el) => {
+      const u = normalizeMediaUrl(el.src || el.getAttribute("src"));
+      if (u) videos.push(u);
+    });
+
+  const bgEls = document.querySelectorAll(
+    '[style*="background-image"], [class*="cover"]'
+  );
+  bgEls.forEach((el) => {
+    const style = el.getAttribute("style") || "";
+    const m = style.match(/url\(["']?([^"')]+)["']?\)/);
+    if (m?.[1]) {
+      const u = normalizeMediaUrl(m[1]);
+      if (u && !u.includes(".mp4")) images.push(u);
+    }
+  });
+
+  const noteType = detectNoteType(null, images, videos);
+
+  return {
+    title,
+    body,
+    author,
+    images: [...new Set(images)],
+    videos: [...new Set(videos)],
+    noteType,
+  };
 }
 
 function escapeMarkdown(text) {
@@ -138,23 +354,46 @@ function bodyToMarkdownParagraphs(body) {
     .join("\n\n");
 }
 
-function buildMarkdown({ title, body, author, images, url, noteId }) {
+const NOTE_TYPE_LABELS = {
+  video: "视频",
+  image_text: "图文",
+  text: "文字",
+};
+
+function buildMarkdown({
+  title,
+  body,
+  author,
+  images,
+  videos,
+  noteType,
+  url,
+  noteId,
+}) {
   const now = new Date().toISOString().slice(0, 10);
   const safeTitle = title || "未命名笔记";
+  const type = noteType || detectNoteType(null, images || [], videos || []);
+  const typeLabel = NOTE_TYPE_LABELS[type] || "笔记";
+
   const lines = [
     "---",
     `title: "${safeTitle.replace(/"/g, '\\"')}"`,
     `source: "${url}"`,
     noteId ? `xhs_id: "${noteId}"` : null,
     author ? `author: "${author.replace(/"/g, '\\"')}"` : null,
+    `note_type: ${type}`,
     `date: ${now}`,
     "platform: xiaohongshu",
     "tags:",
     "  - xiaohongshu",
     "  - interview",
+    images?.length ? `image_count: ${images.length}` : null,
+    videos?.length ? `video_count: ${videos.length}` : null,
     "---",
     "",
     `# ${safeTitle}`,
+    "",
+    `> 笔记类型：**${typeLabel}**`,
     "",
   ];
 
@@ -164,14 +403,50 @@ function buildMarkdown({ title, body, author, images, url, noteId }) {
 
   const paragraphs = bodyToMarkdownParagraphs(body);
   if (paragraphs) {
-    lines.push(paragraphs, "");
+    lines.push("## 正文", "", paragraphs, "");
   }
 
-  if (images && images.length > 0) {
+  if (videos && videos.length > 0) {
+    lines.push("## 视频", "");
+    const primaryVideo = videos[0];
+    const cover = images?.[0];
+    lines.push(
+      `[▶ 点击播放 / 下载视频](${primaryVideo})`,
+      "",
+      "> 说明：视频链接来自小红书 CDN，可能有时效。若无法播放，请用下方原文链接在手机 App 中打开。",
+      ""
+    );
+    if (cover) {
+      lines.push("### 视频封面", "", `![视频封面](${cover})`, "");
+    }
+    if (videos.length > 1) {
+      lines.push("### 备用视频地址", "");
+      videos.forEach((v, i) => {
+        lines.push(`${i + 1}. [视频流 ${i + 1}](${v})`);
+      });
+      lines.push("");
+    }
+    lines.push("```text", primaryVideo, "```", "");
+  }
+
+  const galleryImages =
+    type === "video" && images?.length > 1 ? images.slice(1) : images || [];
+
+  if (galleryImages.length > 0) {
     lines.push("## 图片", "");
-    images.forEach((src, i) => {
+    if (type === "image_text") {
+      lines.push(
+        "> 图文笔记：以下为提取到的图片（Obsidian 需联网显示；可配合「Local Images」等插件下载到本地）。",
+        ""
+      );
+    }
+    galleryImages.forEach((src, i) => {
       lines.push(`![图片${i + 1}](${src})`, "");
     });
+  }
+
+  if (type === "video" && images?.length === 1 && !galleryImages.length) {
+    lines.push("## 图片", "", `![封面](${images[0]})`, "");
   }
 
   lines.push("---", "", `原文链接：[打开笔记](${url})`);
@@ -205,10 +480,30 @@ function extractNote() {
   const body = fromState?.body || fromDom.body || fromMeta?.body || "";
   const author = fromState?.author || fromDom.author || "";
   const images = [
-    ...new Set([...(fromState?.images || []), ...(fromDom.images || [])]),
-  ];
+    ...new Set([
+      ...(fromState?.images || []),
+      ...(fromDom.images || []),
+      ...(fromMeta?.images || []),
+    ]),
+  ].filter(Boolean);
 
-  if (!body && !title) {
+  const videos = [
+    ...new Set([
+      ...(fromState?.videos || []),
+      ...(fromDom.videos || []),
+      ...(fromMeta?.videos || []),
+    ]),
+  ].filter(Boolean);
+
+  const noteType =
+    fromState?.noteType ||
+    fromDom.noteType ||
+    detectNoteType(null, images, videos);
+
+  const hasContent =
+    body || title || images.length > 0 || videos.length > 0;
+
+  if (!hasContent) {
     throw new Error("未能提取到内容，请等待页面加载完成后再试");
   }
 
@@ -217,11 +512,23 @@ function extractNote() {
     body,
     author,
     images,
+    videos,
+    noteType,
     url,
     noteId,
   });
 
-  return { title, body, author, markdown, url, noteId };
+  return {
+    title,
+    body,
+    author,
+    images,
+    videos,
+    noteType,
+    markdown,
+    url,
+    noteId,
+  };
 }
 
 chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {

@@ -441,7 +441,11 @@ async function runBatchSearch(options = {}) {
         continue;
       }
 
-      await sleep(settings?.autoSaveDelay ?? 2500);
+      const isVideoNote = document.querySelector("video, [class*='video-player']");
+      const saveDelay = isVideoNote
+        ? (settings?.autoSaveDelay ?? 2500) + 2000
+        : (settings?.autoSaveDelay ?? 2500);
+      await sleep(saveDelay);
       const result = await saveCurrentNote(
         settings?.maxRetries ?? 5,
         keyword
